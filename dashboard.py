@@ -118,7 +118,9 @@ def device_card(device, is_new, known):
     title = device["vendor"]
     key = net_scan.device_key(device)
     if key in known:
-        title = known[key] + " (" + device["vendor"] + ")"
+        title = known[key]
+        if known[key] != device["vendor"]:
+            title = known[key] + " (" + device["vendor"] + ")"
     elif len(known) > 0:
         css = css + " risky"
         tags = tags + '<span class="tag red">UNKNOWN DEVICE</span>'
