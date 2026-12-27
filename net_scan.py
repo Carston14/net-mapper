@@ -2,6 +2,7 @@
 
 import csv
 import os
+import sys
 from datetime import datetime
 
 import anthropic
@@ -9,6 +10,7 @@ import nmap
 
 NETWORK = "192.168.1.0/24"
 SCAN_FOLDER = "scans"
+KNOWN_FILE = "known_devices.csv"
 MODEL = "claude-haiku-5-5"
 
 RISKY_PORTS = {
@@ -104,9 +106,10 @@ def save_to_csv(devices):
 
     with open(path, "w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["ip", "mac", "vendor", "ports"])
+        writer.writerow(["ip", "mac", "vendor", "ports", "name"])
         for device in devices:
-            writer.writerow([device["ip"], device["mac"], device["vendor"], device["ports"]])
+            writer.writerow([device["ip"], device["mac"], device["vendor"],
+                             device["ports"], device["name"]])
     return path
 
 
@@ -163,6 +166,62 @@ def device_key(device):
     return device["mac"]
 
 
+def load_known():
+    """Read the known-devices list.
+
+    Returns:
+        A dictionary that maps each device's id (MAC, or IP if the MAC is
+        unknown) to the name you gave it. Empty if the file doesn't exist.
+    """
+    known = {}
+    if not os.path.exists(KNOWN_FILE):
+        return known
+
+    with open(KNOWN_FILE, newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        for row in reader:
+            known[row["id"]] = row["name"]
+    return known
+
+
+def create_known_file(devices):
+    """Start a known-devices list from the devices in this scan.
+
+    Each device gets its vendor as a starting name, which you can edit
+    in Notepad or Excel (for example "LG Electronics" to "Living room TV").
+
+    Args:
+        devices: The list of device dictionaries from scan_network.
+    """
+    with open(KNOWN_FILE, "w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(["id", "name"])
+        for device in devices:
+            writer.writerow([device_key(device), device["vendor"]])
+
+
+def label_devices(devices, known):
+    """Add each device's name from the known list and find the unknown ones.
+
+    Args:
+        devices: The list of device dictionaries from scan_network.
+            Each one gets a "name" entry ("" if it isn't on the list).
+        known: The dictionary from load_known.
+
+    Returns:
+        A list of devices that are not on the known list.
+    """
+    unknown = []
+    for device in devices:
+        key = device_key(device)
+        if key in known:
+            device["name"] = known[key]
+        else:
+            device["name"] = ""
+            unknown.append(device)
+    return unknown
+
+
 def compare_scans(old_devices, new_devices):
     """Find devices that joined or left since the last scan.
 
@@ -206,7 +265,7 @@ def print_devices(title, devices):
         print("  " + device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
 
 
-def ai_summary(devices, joined, gone, warnings):
+def ai_summary(devices, joined, gone, warnings, unknown):
     """Ask Claude for a short, plain-English security summary of the scan.
 
     Args:
@@ -214,18 +273,22 @@ def ai_summary(devices, joined, gone, warnings):
         joined: Devices that are new since the last scan.
         gone: Devices that left since the last scan.
         warnings: Risky open ports found by find_risky_ports.
+        unknown: Devices that aren't on the known-devices list.
 
     Returns:
         The summary text from Claude.
     """
     lines = []
-    lines.append("Devices on my home network right now (IP, MAC, vendor, open ports):")
+    lines.append("Devices on my home network right now (IP, MAC, vendor, my name for it, open ports):")
     for device in devices:
         ports = device["ports"]
         if ports == "":
             ports = "none"
+        name = device["name"]
+        if name == "":
+            name = "NOT ON MY KNOWN LIST"
         lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"]
-                     + "  open: " + ports)
+                     + "  [" + name + "]  open: " + ports)
 
     lines.append("")
     lines.append("New since last scan:")
@@ -253,7 +316,7 @@ def ai_summary(devices, joined, gone, warnings):
         "(IP, MAC address, vendor, open ports). Write a short summary in "
         "plain English for a beginner: group the devices by type, explain "
         "any risky open ports and how to close them, point out anything "
-        "unusual (unknown vendors, randomized MACs, new devices), and give "
+        "unusual (devices not on my known list, randomized MACs, new devices), and give "
         "2-3 simple security tips for this network. Keep it under 250 words.\n\n"
         + "\n".join(lines)
     )
@@ -261,7 +324,7 @@ def ai_summary(devices, joined, gone, warnings):
     client = anthropic.Anthropic()
     message = client.messages.create(
         model=MODEL,
-        max_tokens=2000,
+        max_tokens=4000,
         messages=[{"role": "user", "content": prompt}],
     )
     summary = ""
@@ -272,11 +335,19 @@ def ai_summary(devices, joined, gone, warnings):
 
 
 def main():
-    """Run the scans, compare, save, and print an AI summary."""
+    """Run the scans, compare, save, and print an AI summary.
+
+    Scans NETWORK by default. To scan a different range, run:
+        python net_scan.py 192.168.0.0/24
+    """
     previous_path = get_latest_scan()
 
-    print("Scanning " + NETWORK + " ...")
-    devices = scan_network(NETWORK)
+    network = NETWORK
+    if len(sys.argv) > 1:
+        network = sys.argv[1]
+
+    print("Scanning " + network + " ...")
+    devices = scan_network(network)
     print("Found " + str(len(devices)) + " devices.")
     print("Checking open ports (this can take a minute) ...")
     scan_ports(devices)
@@ -286,6 +357,21 @@ def main():
     for device in devices:
         if device["ports"] != "":
             print("  " + device["ip"] + "  " + device["vendor"] + "  " + device["ports"])
+    print()
+
+    known = load_known()
+    if len(known) == 0:
+        create_known_file(devices)
+        known = load_known()
+        print("Created " + KNOWN_FILE + " with all " + str(len(devices)) + " devices.")
+        print("Open it and rename them (like \"LG Electronics\" to \"Living room TV\").")
+        print("From now on, anything not on that list gets flagged.")
+        print()
+    unknown = label_devices(devices, known)
+    if len(unknown) == 0:
+        print("All devices are on your known list.")
+    else:
+        print_devices("NOT ON YOUR KNOWN LIST (" + str(len(unknown)) + "):", unknown)
     print()
 
     warnings = find_risky_ports(devices)
@@ -323,7 +409,7 @@ def main():
         print()
         print("Asking Claude for a security summary...")
         print()
-        summary = ai_summary(devices, joined, gone, warnings)
+        summary = ai_summary(devices, joined, gone, warnings, unknown)
         print(summary)
 
         summary_path = os.path.join(SCAN_FOLDER, "latest_summary.txt")
