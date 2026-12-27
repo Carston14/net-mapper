@@ -5,7 +5,7 @@ A Python tool that scans my home network with Nmap, lists every connected device
 ## Requirements
 - Python 3
 - Nmap (with Npcap on Windows)
-- python-nmap and anthropic (`pip install python-nmap anthropic`)
+- python-nmap, anthropic and flask (`pip install python-nmap anthropic flask`)
 - An Anthropic API key (optional, for the AI summary)
 
 ## Setup
@@ -20,11 +20,19 @@ Run as administrator:
 
     python net_scan.py
 
+### Dashboard
+After a scan, start the dashboard:
+
+    python dashboard.py
+
+Then open `http://<this computer's IP>:5000` on any phone or laptop on the same Wi-Fi. It shows device counts, new devices, risky ports and the latest AI summary. It's meant for your home network only. There's no login, so don't expose it to the internet.
+
 ## Roadmap
 - [x] Stage 1: device inventory + CSV export
 - [x] Stage 2: alert on new devices between scans
 - [x] Stage 3: AI-generated security summary
 - [x] Stage 4: port scanning + risky port warnings (FTP, Telnet, SMB, RDP, VNC)
+- [x] Stage 5: phone-friendly web dashboard (Flask)
 
 Notes:
 - Nmap guesses service names from port numbers, so a label can be wrong (e.g. 8009 shows as "ajp13" but is often used for casting on smart devices).
