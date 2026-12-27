@@ -1,13 +1,15 @@
-"""Scan my home network, save results to CSV, and flag changes since the last scan."""
+"""Scan my home network, flag changes since the last scan, and get an AI security summary."""
 
 import csv
 import os
 from datetime import datetime
 
+import anthropic
 import nmap
 
 NETWORK = "192.168.1.0/24"
 SCAN_FOLDER = "scans"
+MODEL = "claude-haiku-5-5"
 
 
 def scan_network(network):
@@ -27,6 +29,8 @@ def scan_network(network):
         addresses = scanner[ip]["addresses"]
         mac = addresses.get("mac", "unknown")
         vendor = scanner[ip]["vendor"].get(mac, "unknown")
+        if mac == "unknown":
+            vendor = "this computer (running the scan)"
         devices.append({"ip": ip, "mac": mac, "vendor": vendor})
     return devices
 
@@ -149,8 +153,61 @@ def print_devices(title, devices):
         print("  " + device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
 
 
+def ai_summary(devices, joined, gone):
+    """Ask Claude for a short, plain-English security summary of the scan.
+
+    Args:
+        devices: All devices found in this scan.
+        joined: Devices that are new since the last scan.
+        gone: Devices that left since the last scan.
+
+    Returns:
+        The summary text from Claude.
+    """
+    lines = []
+    lines.append("Devices on my home network right now:")
+    for device in devices:
+        lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
+
+    lines.append("")
+    lines.append("New since last scan:")
+    if len(joined) == 0:
+        lines.append("none")
+    for device in joined:
+        lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
+
+    lines.append("")
+    lines.append("Gone since last scan:")
+    if len(gone) == 0:
+        lines.append("none")
+    for device in gone:
+        lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
+
+    prompt = (
+        "You are helping me check my home network. Here is a scan "
+        "(IP, MAC address, vendor). Write a short summary in plain "
+        "English for a beginner: group the devices by type, point out "
+        "anything that looks unusual or worth checking (unknown vendors, "
+        "randomized MACs, new devices), and give 2-3 simple security "
+        "tips for this network. Keep it under 200 words.\n\n"
+        + "\n".join(lines)
+    )
+
+    client = anthropic.Anthropic()
+    message = client.messages.create(
+        model=MODEL,
+        max_tokens=2000,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    summary = ""
+    for block in message.content:
+        if block.type == "text":
+            summary = summary + block.text
+    return summary
+
+
 def main():
-    """Run the scan, compare it to the last one, and save it."""
+    """Run the scan, compare it, save it, and print an AI summary."""
     previous_path = get_latest_scan()
 
     print("Scanning " + NETWORK + " ...")
@@ -158,6 +215,8 @@ def main():
     print("Found " + str(len(devices)) + " devices.")
     print()
 
+    joined = []
+    gone = []
     if previous_path is None:
         print("First scan, nothing to compare yet.")
     else:
@@ -174,6 +233,15 @@ def main():
     path = save_to_csv(devices)
     print()
     print("Saved to " + path)
+
+    if os.environ.get("ANTHROPIC_API_KEY") is None:
+        print()
+        print("No ANTHROPIC_API_KEY set, skipping the AI summary.")
+    else:
+        print()
+        print("Asking Claude for a security summary...")
+        print()
+        print(ai_summary(devices, joined, gone))
 
 
 if __name__ == "__main__":
