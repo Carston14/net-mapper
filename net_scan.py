@@ -323,7 +323,12 @@ def main():
         print()
         print("Asking Claude for a security summary...")
         print()
-        print(ai_summary(devices, joined, gone, warnings))
+        summary = ai_summary(devices, joined, gone, warnings)
+        print(summary)
+
+        summary_path = os.path.join(SCAN_FOLDER, "latest_summary.txt")
+        with open(summary_path, "w", encoding="utf-8") as file:
+            file.write(summary)
 
 
 if __name__ == "__main__":
