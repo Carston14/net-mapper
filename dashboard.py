@@ -76,12 +76,32 @@ def is_risky(device):
     return False
 
 
-def device_card(device, is_new):
+def format_summary(text):
+    """Turn Claude's **bold** markers into real bold text for the web page.
+
+    Args:
+        text: The AI summary text.
+
+    Returns:
+        HTML with the text escaped and **bold** parts wrapped in <b> tags.
+    """
+    parts = html.escape(text).split("**")
+    result = ""
+    for i in range(len(parts)):
+        if i % 2 == 1:
+            result = result + "<b>" + parts[i] + "</b>"
+        else:
+            result = result + parts[i]
+    return result
+
+
+def device_card(device, is_new, known):
     """Build the HTML for one device.
 
     Args:
         device: One device dictionary from a scan CSV.
         is_new: True if the device joined since the previous scan.
+        known: The known-devices dictionary from net_scan.load_known.
 
     Returns:
         An HTML string for the device's card.
@@ -95,13 +115,21 @@ def device_card(device, is_new):
         css = css + " new"
         tags = tags + '<span class="tag green">NEW</span>'
 
+    title = device["vendor"]
+    key = net_scan.device_key(device)
+    if key in known:
+        title = known[key] + " (" + device["vendor"] + ")"
+    elif len(known) > 0:
+        css = css + " risky"
+        tags = tags + '<span class="tag red">UNKNOWN DEVICE</span>'
+
     ports = device.get("ports") or ""
     if ports == "":
         ports = "no open ports found"
 
     return ('<div class="' + css + '">'
             + '<div class="ip">' + html.escape(device["ip"]) + tags + "</div>"
-            + '<div class="vendor">' + html.escape(device["vendor"]) + "</div>"
+            + '<div class="vendor">' + html.escape(title) + "</div>"
             + '<div class="ports">' + html.escape(ports) + "</div>"
             + "</div>\n")
 
@@ -122,6 +150,8 @@ def home():
     if len(files) > 1:
         old_devices = net_scan.load_scan(os.path.join(net_scan.SCAN_FOLDER, files[-2]))
         joined, gone = net_scan.compare_scans(old_devices, devices)
+
+    known = net_scan.load_known()
 
     joined_keys = []
     for device in joined:
@@ -148,17 +178,17 @@ def home():
         with open(summary_path, encoding="utf-8") as file:
             summary = file.read()
         page = page + "<h2>AI summary</h2>\n"
-        page = page + '<div class="card summary">' + html.escape(summary) + "</div>\n"
+        page = page + '<div class="card summary">' + format_summary(summary) + "</div>\n"
 
     page = page + "<h2>Devices</h2>\n"
     for device in devices:
         is_new = net_scan.device_key(device) in joined_keys
-        page = page + device_card(device, is_new)
+        page = page + device_card(device, is_new, known)
 
     if len(gone) > 0:
         page = page + "<h2>Gone since last scan</h2>\n"
         for device in gone:
-            page = page + device_card(device, False)
+            page = page + device_card(device, False, known)
 
     page = page + PAGE_BOTTOM
     return page
