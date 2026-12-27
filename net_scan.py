@@ -1,4 +1,4 @@
-"""Scan my home network, flag changes since the last scan, and get an AI security summary."""
+"""Scan my home network, check open ports, flag changes, and get an AI security summary."""
 
 import csv
 import os
@@ -10,6 +10,14 @@ import nmap
 NETWORK = "192.168.1.0/24"
 SCAN_FOLDER = "scans"
 MODEL = "claude-haiku-5-5"
+
+RISKY_PORTS = {
+    21: "FTP - sends files and passwords unencrypted",
+    23: "Telnet - remote login with no encryption",
+    445: "SMB - Windows file sharing, a common attack target",
+    3389: "RDP - remote desktop, often targeted by attackers",
+    5900: "VNC - remote screen control, often weakly protected",
+}
 
 
 def scan_network(network):
@@ -35,6 +43,50 @@ def scan_network(network):
     return devices
 
 
+def scan_ports(devices):
+    """Check the 100 most common ports on every device and add what's open.
+
+    Args:
+        devices: The list of device dictionaries from scan_network.
+            Each one gets a new "ports" entry, like "80/http 443/https".
+    """
+    ips = []
+    for device in devices:
+        ips.append(device["ip"])
+
+    scanner = nmap.PortScanner()
+    scanner.scan(hosts=" ".join(ips), arguments="-F -T4")
+
+    for device in devices:
+        ip = device["ip"]
+        open_ports = []
+        if ip in scanner.all_hosts() and "tcp" in scanner[ip]:
+            for port in scanner[ip]["tcp"]:
+                info = scanner[ip]["tcp"][port]
+                if info["state"] == "open":
+                    open_ports.append(str(port) + "/" + info["name"])
+        device["ports"] = " ".join(open_ports)
+
+
+def find_risky_ports(devices):
+    """List every open port that's on the RISKY_PORTS list.
+
+    Args:
+        devices: Devices that already have a "ports" entry.
+
+    Returns:
+        A list of warning strings, one per risky port found.
+    """
+    warnings = []
+    for device in devices:
+        for entry in device["ports"].split():
+            port = int(entry.split("/")[0])
+            if port in RISKY_PORTS:
+                warnings.append(device["ip"] + " (" + device["vendor"] + ") port "
+                                + str(port) + ": " + RISKY_PORTS[port])
+    return warnings
+
+
 def save_to_csv(devices):
     """Save the devices to a new CSV file named with the current time.
 
@@ -52,9 +104,9 @@ def save_to_csv(devices):
 
     with open(path, "w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["ip", "mac", "vendor"])
+        writer.writerow(["ip", "mac", "vendor", "ports"])
         for device in devices:
-            writer.writerow([device["ip"], device["mac"], device["vendor"]])
+            writer.writerow([device["ip"], device["mac"], device["vendor"], device["ports"]])
     return path
 
 
@@ -86,7 +138,8 @@ def load_scan(path):
         path: The path of the scan CSV.
 
     Returns:
-        A list of dictionaries, one per device, with ip, mac and vendor.
+        A list of dictionaries, one per device, with ip, mac and vendor
+        (and ports, for newer scans).
     """
     devices = []
     with open(path, newline="") as file:
@@ -153,21 +206,26 @@ def print_devices(title, devices):
         print("  " + device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
 
 
-def ai_summary(devices, joined, gone):
+def ai_summary(devices, joined, gone, warnings):
     """Ask Claude for a short, plain-English security summary of the scan.
 
     Args:
         devices: All devices found in this scan.
         joined: Devices that are new since the last scan.
         gone: Devices that left since the last scan.
+        warnings: Risky open ports found by find_risky_ports.
 
     Returns:
         The summary text from Claude.
     """
     lines = []
-    lines.append("Devices on my home network right now:")
+    lines.append("Devices on my home network right now (IP, MAC, vendor, open ports):")
     for device in devices:
-        lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
+        ports = device["ports"]
+        if ports == "":
+            ports = "none"
+        lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"]
+                     + "  open: " + ports)
 
     lines.append("")
     lines.append("New since last scan:")
@@ -183,13 +241,20 @@ def ai_summary(devices, joined, gone):
     for device in gone:
         lines.append(device["ip"] + "  " + device["mac"] + "  " + device["vendor"])
 
+    lines.append("")
+    lines.append("Risky open ports:")
+    if len(warnings) == 0:
+        lines.append("none")
+    for warning in warnings:
+        lines.append(warning)
+
     prompt = (
         "You are helping me check my home network. Here is a scan "
-        "(IP, MAC address, vendor). Write a short summary in plain "
-        "English for a beginner: group the devices by type, point out "
-        "anything that looks unusual or worth checking (unknown vendors, "
-        "randomized MACs, new devices), and give 2-3 simple security "
-        "tips for this network. Keep it under 200 words.\n\n"
+        "(IP, MAC address, vendor, open ports). Write a short summary in "
+        "plain English for a beginner: group the devices by type, explain "
+        "any risky open ports and how to close them, point out anything "
+        "unusual (unknown vendors, randomized MACs, new devices), and give "
+        "2-3 simple security tips for this network. Keep it under 250 words.\n\n"
         + "\n".join(lines)
     )
 
@@ -207,12 +272,29 @@ def ai_summary(devices, joined, gone):
 
 
 def main():
-    """Run the scan, compare it, save it, and print an AI summary."""
+    """Run the scans, compare, save, and print an AI summary."""
     previous_path = get_latest_scan()
 
     print("Scanning " + NETWORK + " ...")
     devices = scan_network(NETWORK)
     print("Found " + str(len(devices)) + " devices.")
+    print("Checking open ports (this can take a minute) ...")
+    scan_ports(devices)
+    print()
+
+    print("Open ports:")
+    for device in devices:
+        if device["ports"] != "":
+            print("  " + device["ip"] + "  " + device["vendor"] + "  " + device["ports"])
+    print()
+
+    warnings = find_risky_ports(devices)
+    if len(warnings) == 0:
+        print("No risky ports found.")
+    else:
+        print("RISKY PORTS (" + str(len(warnings)) + "):")
+        for warning in warnings:
+            print("  " + warning)
     print()
 
     joined = []
@@ -241,7 +323,7 @@ def main():
         print()
         print("Asking Claude for a security summary...")
         print()
-        print(ai_summary(devices, joined, gone))
+        print(ai_summary(devices, joined, gone, warnings))
 
 
 if __name__ == "__main__":
